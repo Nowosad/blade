@@ -12,14 +12,17 @@ Description: Allocates a prescribed change in a binary land-cover class by
     simulating block densities with a fitted preference function and spatial
     coupling between neighboring blocks.
 License: MIT + file LICENSE
+URL: https://github.com/Nowosad/blade
+BugReports: https://github.com/Nowosad/blade/issues
 Imports:
     checkmate,
     stats,
     terra (>= 1.8-5)
 Suggests:
     knitr,
+    quarto (>= 1.4),
     rmarkdown
-VignetteBuilder: knitr
+VignetteBuilder: quarto
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
 Config/roxygen2/version: 8.1.0

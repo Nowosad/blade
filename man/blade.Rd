@@ -53,3 +53,20 @@ Allocate a prescribed focal-class density
 costs, then searches for one pressure per coupling in input order.
 Use \code{set.seed()} before the call to reproduce the forecasts.
 }
+\examples{
+# Six 2 by 2 blocks, with 1 marking the focal class.
+x <- terra::rast(nrows = 4, ncols = 6, vals = c(
+  0, 0, 1, 0, 1, 1,
+  0, 0, 0, 0, 0, 1,
+  1, 0, 0, 0, 1, 0,
+  1, 1, 0, 1, 1, 0
+))
+set.seed(42)
+forecast <- blade(x, blocks = 2, target_fraction = 0.55, J = 0.1, max_sweeps = 20)
+terra::as.matrix(forecast, wide = TRUE)
+terra::metags(forecast, layer = 1)
+
+set.seed(58)
+scenarios <- blade_scenarios(x, 2, 0.55, J = c(0.1, 0), max_sweeps = 20)
+names(scenarios)
+}

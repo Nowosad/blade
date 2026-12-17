@@ -23,6 +23,22 @@
 #'   With `na_action = "mask"`, excluded blocks are `NA` in the forecast and
 #'   the `excluded_valid_pixels` tag gives the number of valid input pixels
 #'   dropped from mixed blocks.
+#' @examples
+#' # Six 2 by 2 blocks, with 1 marking the focal class.
+#' x <- terra::rast(nrows = 4, ncols = 6, vals = c(
+#'   0, 0, 1, 0, 1, 1,
+#'   0, 0, 0, 0, 0, 1,
+#'   1, 0, 0, 0, 1, 0,
+#'   1, 1, 0, 1, 1, 0
+#' ))
+#' set.seed(42)
+#' forecast <- blade(x, blocks = 2, target_fraction = 0.55, J = 0.1, max_sweeps = 20)
+#' terra::as.matrix(forecast, wide = TRUE)
+#' terra::metags(forecast, layer = 1)
+#'
+#' set.seed(58)
+#' scenarios <- blade_scenarios(x, 2, 0.55, J = c(0.1, 0), max_sweeps = 20)
+#' names(scenarios)
 #' @export
 blade <- function(x, blocks, target_fraction, J, max_sweeps = 2000L,
                   na_action = "error") {

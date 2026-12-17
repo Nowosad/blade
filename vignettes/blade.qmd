@@ -1,0 +1,133 @@
+---
+title: "Allocate land-cover change with blade"
+format: html
+execute:
+  message: false
+vignette: >
+  %\VignetteIndexEntry{Allocate land-cover change with blade}
+  %\VignetteEngine{quarto::html}
+  %\VignetteEncoding{UTF-8}
+---
+
+How much does the surrounding landscape influence where non-forest cover expands?
+We'll simulate two scenarios from the same 1985 map, then compare them with the observed pattern in 2025.
+Both scenarios use the same regional target.
+
+## Prepare the maps
+
+The package includes two aligned [MapBiomas](https://brasil.mapbiomas.org/) maps of part of Brazil.
+Both use `1` for non-forest and `0` for forest.
+The mean of the cell values gives the fraction of cells classified as non-forest.
+
+```{r}
+#| label: maps
+#| message: false
+
+library(blade)
+library(terra)
+
+maps <- system.file("raster", package = "blade")
+initial <- rast(file.path(maps, "site2-1985.tif"))
+observed <- rast(file.path(maps, "site2-2025.tif"))
+
+global(c(initial, observed), "mean")
+```
+
+Non-forest cover rose from about 47% to 54% of the cells.
+We'll use the 2025 mean as `target_fraction` and save the spatial pattern for comparison.
+For a future scenario, supply the share you want to explore.
+
+## Compare two scenarios
+
+Use `blade()` for a single value of `J` or `blade_scenarios()` to try several values together.
+With `J = 0`, blocks evolve independently at a given pressure.
+With `J = 0.1`, a block is more likely to gain non-forest cover when its edge neighbors have more of it.
+
+```{r}
+#| label: scenarios
+
+blocks <- 20
+target <- global(observed, "mean")[1, 1]
+
+set.seed(1)
+scenarios <- blade_scenarios(
+  initial, blocks = blocks, target_fraction = target, J = c(0, 0.1)
+)
+names(scenarios)
+```
+
+The result is a named list of `SpatRaster` objects in the order of the supplied `J` values.
+Each 1,600 × 1,600 input map becomes an 80 × 80 grid of blocks.
+A simulated value of 0.75 means that 300 of the 400 cells in the block are non-forest.
+The output does not identify which 300 cells are non-forest.
+
+## Check the regional target
+
+Each simulation searches for a pressure that brings the regional share to the target.
+One sweep gives every block a chance to gain or lose one cell.
+The `max_sweeps` argument limits the number of sweeps for each trial pressure.
+
+```{r}
+#| label: diagnostics
+
+run_info <- function(x) {
+  tags <- metags(x, layer = 1)
+  values <- setNames(tags$value, tags$name)
+  values[c("target", "achieved", "reached", "sweeps")]
+}
+
+knitr::kable(do.call(rbind, lapply(scenarios, run_info)))
+```
+
+A run can cross the target by a small amount, so check both `reached` and `achieved`.
+If no trial reaches the target, the function warns and returns the closest map it found.
+
+## Compare the spatial patterns
+
+Aggregate both observed maps to the simulation grid and subtract the starting share from each final map.
+Positive values show gains in non-forest cover and negative values show losses.
+
+```{r}
+#| label: change
+#| fig-width: 8
+#| fig-height: 3.1
+#| fig-alt: "Three maps comparing the observed change in non-forest cover with changes simulated under two coupling strengths."
+#| fig-cap: >-
+#|   Change in non-forest share since 1985, with losses in blue-green and gains in brown.
+#|   Changes of 25 percentage points or more in either direction use the darkest shades.
+
+before <- aggregate(initial, blocks, "mean")
+after <- aggregate(observed, blocks, "mean")
+final <- c(after, scenarios[[1]], scenarios[[2]])
+change <- final - before
+
+panel(clamp(change, -0.25, 0.25), main = c("Observed", "J = 0", "J = 0.1"),
+      nc = 3, axes = FALSE, range = c(-0.25, 0.25),
+      col = hcl.colors(51, "BrBG", rev = TRUE))
+```
+
+To measure how closely each scenario matches the observed map, average the absolute differences in block shares.
+Multiplying by 100 expresses the error in percentage points.
+
+```{r}
+#| label: accuracy
+
+block_mae <- function(x) {
+  100 * global(abs(x - after), "mean")[1, 1]
+}
+
+round(vapply(scenarios, block_mae, numeric(1)), 2)
+```
+
+Both simulations came close to the regional target, yet their block shares differed from the observed values by about nine percentage points on average.
+These scores describe one random draw per scenario.
+Repeat the comparison with several seeds before drawing conclusions about `J`.
+
+## Use your own raster
+
+Supply a single-layer `SpatRaster` coded as `1` for the class of interest and `0` for everything else.
+Choose a block side length that divides both raster dimensions exactly.
+
+By default, missing cells cause an error.
+With `na_action = "mask"`, the simulation excludes every block containing a missing cell.
+Calculate the target over the same retained blocks and check the `excluded_valid_pixels` tag to see how many valid cells were dropped.
