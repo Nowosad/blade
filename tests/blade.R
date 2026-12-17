@@ -45,6 +45,15 @@ stopifnot(
   tags(decreased)[["reached"]] == "TRUE"
 )
 
+# Names on numeric inputs must not become part of the layer tags.
+set.seed(42)
+named_run <- blade(x, c(side = 2L), c(scenario = 0.55), c(weak = 0.1),
+                   max_sweeps = c(limit = 20L))
+stopifnot(
+  identical(terra::values(named_run), terra::values(increased)),
+  identical(tags(named_run), tags(increased))
+)
+
 couplings <- c(0.1, 0, 0.1)
 set.seed(58)
 scenarios <- blade_scenarios(x, 2L, 0.55, couplings, max_sweeps = 20L)
@@ -64,12 +73,34 @@ stopifnot(
         tryCatch(blade_scenarios(x, 2L, 0.55, numeric()), error = conditionMessage), fixed = TRUE)
 )
 
+# Reject classed numbers and arrays before their storage or dimensions affect a fit.
+classed <- structure(1, class = "custom_numeric")
+for (bad_number in list(classed, matrix(1))) {
+  stopifnot(
+    inherits(try(blade(x, bad_number, 0.5, 0), silent = TRUE), "try-error"),
+    inherits(try(blade(x, 2L, bad_number, 0), silent = TRUE), "try-error"),
+    inherits(try(blade(x, 2L, 0.5, bad_number), silent = TRUE), "try-error"),
+    inherits(try(blade(x, 2L, 0.5, 0, max_sweeps = bad_number), silent = TRUE), "try-error"),
+    inherits(try(blade_scenarios(x, 2L, 0.5, bad_number), silent = TRUE), "try-error")
+  )
+}
+
 # Sweep limits are exact positive whole numbers and may exceed the integer type's range.
 fractional_limit <- tryCatch(blade(x, 2L, mean(input), 0.1, max_sweeps = 1 + 1e-10),
                              error = conditionMessage)
 large_limit <- blade(x, 2L, mean(input), 0.1, max_sweeps = 1e10)
+too_large <- tryCatch(blade(x, 2L, mean(input), 0.1, max_sweeps = 2^53 + 2),
+                      error = conditionMessage)
 stopifnot(grepl("positive integer", fractional_limit, fixed = TRUE),
+          grepl("2^53", too_large, fixed = TRUE),
           identical(tags(large_limit), tags(unchanged)))
+
+# Exercise the counter with a large limit and a guaranteed first-sweep crossing.
+one_step <- blade:::run_pressure(
+  matrix(0), 1, 1, 0, -1000, blade:::infer_costs(matrix(0), 1), 1e10
+)
+stopifnot(identical(one_step$sweeps, 1),
+          .Machine$integer.max + one_step$sweeps == 2^31)
 
 warning_message <- NULL
 missed <- withCallingHandlers(
@@ -99,6 +130,20 @@ stopifnot(
   tags(strip_forecast)[["sweeps"]] == "0",
   identical(terra::as.matrix(strip_forecast, wide = TRUE), matrix(c(3, 2, 0) / 9, 1L))
 )
+
+# Equivalent fractions can differ by roundoff in either direction.
+seed_before <- .Random.seed
+for (target in 5 / 27 + c(-1, 1) * .Machine$double.eps / 4) {
+  same_strip <- blade(strip, 3L, target, 0.1, max_sweeps = 10L)
+  stopifnot(
+    identical(terra::values(same_strip), terra::values(strip_forecast)),
+    tags(same_strip)[["sweeps"]] == "0",
+    tags(same_strip)[["reached"]] == "TRUE",
+    identical(.Random.seed, seed_before)
+  )
+}
+small_change <- blade(strip, 3L, 5 / 27 + 1e-12, 0.1, max_sweeps = 10L)
+stopifnot(as.numeric(tags(small_change)[["sweeps"]]) > 0)
 
 # At the reference pressure with J = 0, adjacent states exchange equal flux.
 costs <- blade:::infer_costs(matrix(c(0, 0, 1, 3, 3, 4), nrow = 2L), 4L)

@@ -5,9 +5,13 @@ fit_pressures <- function(counts, capacity, target, J, max_sweeps) {
   active <- if (anyNA(counts)) which(!is.na(counts))
   if (!is.null(active)) counts <- counts[active]
   if (length(counts) == 0) stop("`x` has no fully valid blocks.", call. = FALSE)
-  if (sum(counts) / (length(counts) * capacity) == target) {
+  total_cells <- length(counts) * capacity
+  initial <- sum(counts) / total_cells
+  # Allow roundoff in the starting fraction, always below a one-cell change.
+  tolerance <- min(4 * .Machine$double.eps * initial, 0.5 / total_cells)
+  if (abs(initial - target) <= tolerance) {
     fit <- list(
-      counts = grid, pressure = NA_real_, sweeps = 0L, achieved = target,
+      counts = grid, pressure = NA_real_, sweeps = 0, achieved = initial,
       reached = TRUE
     )
     return(rep(list(fit), length(J)))

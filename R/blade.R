@@ -42,6 +42,8 @@ blade_forecasts <- function(x, blocks, target_fraction, J, max_sweeps, na_action
   stopifnot("`target_fraction` must be between 0 and 1." =
               target_fraction >= 0 && target_fraction <= 1)
   assert_positive_whole_number(max_sweeps)
+  # Above this limit adding one to a double can leave the counter unchanged.
+  stopifnot("`max_sweeps` must not exceed 2^53." = max_sweeps <= 2^53)
 
   extra <- dim(x)[1:2] %% blocks
   if (any(extra != 0)) {
@@ -66,14 +68,11 @@ blade_forecasts <- function(x, blocks, target_fraction, J, max_sweeps, na_action
   }, fits, J)
 }
 
-# Require nonempty finite numeric input, with an optional exact length.
+# Require plain numeric vectors so arithmetic and indexing use base R semantics.
 assert_finite_numeric <- function(x, len = NULL, .var.name = checkmate::vname(x)) {
-  checkmate::assert_numeric(x, len = len, min.len = 1L, .var.name = .var.name)
-  # Base R's numeric type and finiteness checks respect classes such as integer64.
-  checkmate::assert(
-    if (is.numeric(x)) TRUE else "Must be numeric",
-    if (all(is.finite(x))) TRUE else "Must be finite",
-    combine = "and", .var.name = .var.name
+  checkmate::assert_vector(x, strict = TRUE, .var.name = .var.name)
+  checkmate::assert_numeric(
+    x, len = len, min.len = 1L, finite = TRUE, any.missing = FALSE, .var.name = .var.name
   )
 }
 
@@ -99,7 +98,9 @@ forecast_raster <- function(block_grid, capacity, fit, J, target_fraction, exclu
   if (!is.null(excluded_pixels)) {
     metadata$excluded_valid_pixels <- excluded_pixels
   }
-  terra::metags(forecast, layer = 1L) <- paste(names(metadata), metadata, sep = "=")
+  # Convert each scalar separately so paste() never deparses named values.
+  values <- vapply(metadata, as.character, character(1L))
+  terra::metags(forecast, layer = 1L) <- paste(names(metadata), values, sep = "=")
 
   if (!fit$reached) {
     warning(sprintf(

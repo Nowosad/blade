@@ -51,7 +51,8 @@ run_pressure <- function(counts, capacity, target, J, pressure, costs, max_sweep
   total_cells <- n_blocks * capacity
   achieved <- sum(counts) / total_cells
   direction <- sign(target - achieved)
-  sweeps <- 0L
+  # A double can count past R's 32-bit integer limit.
+  sweeps <- 0
   # With independent blocks, cache rates by count when the table is small relative to the run.
   cache_rates <- !spatial && length(costs$up) <= n_blocks / 4 * max_sweeps
   if (cache_rates) {
@@ -88,7 +89,7 @@ run_pressure <- function(counts, capacity, target, J, pressure, costs, max_sweep
     move_up <- draw < p_up
     move_down <- !move_up & draw < p_move
     counts <- counts + move_up - move_down
-    sweeps <- sweeps + 1L
+    sweeps <- sweeps + 1
     achieved <- sum(counts) / total_cells
   }
 
