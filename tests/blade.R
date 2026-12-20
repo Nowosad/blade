@@ -25,6 +25,7 @@ stopifnot(
   identical(as.vector(terra::ext(unchanged)), as.vector(terra::ext(x))),
   all(terra::res(unchanged) == 2 * terra::res(x)),
   tags(unchanged)[["sweeps"]] == "0",
+  tags(unchanged)[["absolute_error"]] == "0",
   tags(unchanged)[["reached"]] == "TRUE"
 )
 
@@ -41,6 +42,8 @@ stopifnot(
   identical(tags(increased), tags(repeat_run)),
   mean(terra::values(increased)) >= 0.55,
   mean(terra::values(decreased)) <= 0.30,
+  isTRUE(all.equal(as.numeric(tags(decreased)[["absolute_error"]]),
+                   0.30 - mean(terra::values(decreased)))),
   tags(increased)[["reached"]] == "TRUE",
   tags(decreased)[["reached"]] == "TRUE"
 )
@@ -54,18 +57,22 @@ stopifnot(
   identical(tags(named_run), tags(increased))
 )
 
-couplings <- c(0.1, 0, 0.1)
+# A second zero coupling must remain distinguishable from J = 0.1.
+couplings <- c(0, 0, 0.1)
 set.seed(58)
 scenarios <- blade_scenarios(x, 2L, 0.55, couplings, max_sweeps = 20L)
 scenario_seed <- .Random.seed
 set.seed(58)
 single <- lapply(couplings, function(J) blade(x, 2L, 0.55, J, max_sweeps = 20L))
 stopifnot(
-  identical(names(scenarios), c("J_0.1", "J_0", "J_0.1.1")),
-  identical(lapply(unname(scenarios), terra::values), lapply(single, terra::values)),
+  identical(names(scenarios), c("J_0", "J_0_rep1", "J_0.1")),
+  identical(vapply(unname(scenarios), names, ""), names(scenarios)),
+  identical(lapply(unname(scenarios), terra::values, mat = FALSE),
+            lapply(single, terra::values, mat = FALSE)),
   identical(lapply(unname(scenarios), tags), lapply(single, tags)),
   identical(.Random.seed, scenario_seed)
 )
+
 stopifnot(
   grepl("Assertion on 'J' failed: Must have length 1",
         tryCatch(blade(x, 2L, 0.55, couplings), error = conditionMessage), fixed = TRUE),
@@ -102,17 +109,20 @@ one_step <- blade:::run_pressure(
 stopifnot(identical(one_step$sweeps, 1),
           .Machine$integer.max + one_step$sweeps == 2^31)
 
-warning_message <- NULL
-missed <- withCallingHandlers(
-  blade(x, 2L, 1, 0.1, max_sweeps = 1L),
+warning_messages <- character()
+misses <- withCallingHandlers(
+  blade_scenarios(x, 2L, 1, couplings, max_sweeps = 1L),
   warning = function(w) {
-    warning_message <<- conditionMessage(w)
+    warning_messages <<- c(warning_messages, conditionMessage(w))
     invokeRestart("muffleWarning")
   }
 )
+missed <- misses[[1L]]
 missed_density <- terra::as.matrix(missed, wide = TRUE)
+prefixes <- paste0("[", names(misses), "] Target density 1 was missed")
 stopifnot(
-  grepl("Target density 1 was missed", warning_message, fixed = TRUE),
+  length(warning_messages) == length(prefixes),
+  all(startsWith(warning_messages, prefixes)),
   tags(missed)[["reached"]] == "FALSE",
   tags(missed)[["sweeps"]] == "1",
   isTRUE(all.equal(as.numeric(tags(missed)[["achieved"]]), mean(missed_density))),
@@ -144,6 +154,19 @@ for (target in 5 / 27 + c(-1, 1) * .Machine$double.eps / 4) {
 }
 small_change <- blade(strip, 3L, 5 / 27 + 1e-12, 0.1, max_sweeps = 10L)
 stopifnot(as.numeric(tags(small_change)[["sweeps"]]) > 0)
+
+# Roundoff on either side of 1/4 must not trigger an extra sweep.
+empty <- terra::rast(nrows = 2, ncols = 2, vals = 0)
+set.seed(1)
+up <- blade(empty, 2, 0.55 - 0.30, 0, max_sweeps = 20)
+down <- blade(1 - empty, 2, 0.70 - 0.45, 0, max_sweeps = 20)
+stopifnot(all(terra::values(up) == 0.25), all(terra::values(down) == 0.25))
+
+# Strong coupling requires a wider pressure interval in both directions.
+set.seed(1)
+loss <- blade(terra::rast(x, vals = 1), 1, 0, 40, max_sweeps = 50)
+gain <- blade(x, 2, 1, -40, max_sweeps = 50)
+stopifnot(all(terra::values(loss) == 0), all(terra::values(gain) == 1))
 
 # At the reference pressure with J = 0, adjacent states exchange equal flux.
 costs <- blade:::infer_costs(matrix(c(0, 0, 1, 3, 3, 4), nrow = 2L), 4L)
@@ -181,7 +204,7 @@ masked <- terra::writeRaster(
 expected_mask <- c(FALSE, TRUE, FALSE, FALSE, FALSE, TRUE)
 set.seed(56L)
 seed_before <- .Random.seed
-same <- blade(masked, 2L, 7 / 16, 0.6, na_action = "mask")
+same <- blade(masked, 2L, 7 / 16 + .Machine$double.eps / 4, 0.6, na_action = "mask")
 same_values <- as.vector(terra::values(same))
 stopifnot(
   terra::compareGeom(same, unchanged),

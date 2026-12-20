@@ -12,14 +12,22 @@
 #' @param max_sweeps Maximum number of synchronous sweeps per trial pressure.
 #' @param na_action Use `"error"` to require complete input, or `"mask"` to
 #'   retain only blocks where every pixel is valid.
-#' @details `blade_scenarios()` reuses the starting block grid and its fitted
+#' @details The simulation ignores rounding errors near whole cell counts.
+#'   Each trial stops at the first target crossing or after `max_sweeps`.
+#'   The function returns the closest map among trials that reached the target.
+#'   If all trials miss, the function warns and returns the closest final map.
+#'
+#'   `blade_scenarios()` reuses the starting block grid and its fitted
 #'   costs, then searches for one pressure per coupling in input order.
 #'   Use `set.seed()` before the call to reproduce the forecasts.
 #' @return `blade()` returns a single-layer `SpatRaster` of forecast block
-#'   densities. `blade_scenarios()` returns a named list of these rasters in
-#'   input order, with one raster per supplied coupling. Read a raster's
-#'   run details with `terra::metags(result, layer = 1)`. Each run that
-#'   misses the target returns its closest stopped map with a warning.
+#'   densities. `blade_scenarios()` returns a named list in input order.
+#'   For `J = c(0, 0, 0.1)`, both list entries and raster layers are named
+#'   `J_0`, `J_0_rep1`, and `J_0.1`.
+#'
+#'   Read run details with `terra::metags(result, layer = 1)`.
+#'   `reached` indicates whether the trial met or crossed the target.
+#'   `absolute_error` is `abs(achieved - target)` in fraction units.
 #'   With `na_action = "mask"`, excluded blocks are `NA` in the forecast and
 #'   the `excluded_valid_pixels` tag gives the number of valid input pixels
 #'   dropped from mixed blocks.
@@ -79,9 +87,10 @@ blade_forecasts <- function(x, blocks, target_fraction, J, max_sweeps, na_action
   # Subtract the retained block capacity to count valid pixels lost from mixed blocks.
   excluded_pixels <- if (allow_missing) valid_cells - sum(!is.na(counts)) * capacity
   fits <- fit_pressures(counts, capacity, target_fraction, J, max_sweeps)
-  Map(function(fit, coupling) {
-    forecast_raster(block_grid, capacity, fit, coupling, target_fraction, excluded_pixels)
-  }, fits, J)
+  names(fits) <- make.unique(paste0("J_", J), sep = "_rep")
+  Map(function(fit, coupling, scenario) {
+    forecast_raster(block_grid, capacity, fit, coupling, excluded_pixels, scenario)
+  }, fits, J, names(fits))
 }
 
 # Require plain numeric vectors so arithmetic and indexing use base R semantics.
@@ -102,26 +111,24 @@ assert_positive_whole_number <- function(x, .var.name = checkmate::vname(x)) {
 }
 
 # Convert fitted counts to block densities and attach the trial metadata.
-forecast_raster <- function(block_grid, capacity, fit, J, target_fraction, excluded_pixels) {
+forecast_raster <- function(block_grid, capacity, fit, J, excluded_pixels, scenario) {
   # Transpose before flattening to write cells in raster row order.
   forecast <- terra::rast(
-    block_grid, vals = as.vector(t(fit$counts)) / capacity, names = paste0("J_", J)
+    block_grid, vals = as.vector(t(fit$counts)) / capacity, names = scenario
   )
-  metadata <- list(
-    J = J, pressure = fit$pressure, sweeps = fit$sweeps, target = target_fraction,
-    achieved = fit$achieved, reached = fit$reached
-  )
-  if (!is.null(excluded_pixels)) {
-    metadata$excluded_valid_pixels <- excluded_pixels
-  }
+  metadata <- fit[c("pressure", "sweeps", "target", "achieved", "reached")]
+  metadata$J <- J
+  metadata$absolute_error <- abs(fit$achieved - fit$target)
+  metadata$excluded_valid_pixels <- excluded_pixels
+
   # Convert each scalar separately so paste() never deparses named values.
   values <- vapply(metadata, as.character, character(1L))
   terra::metags(forecast, layer = 1L) <- paste(names(metadata), values, sep = "=")
 
   if (!fit$reached) {
     warning(sprintf(
-      "Target density %.12g was missed. The closest achieved density was %.12g.",
-      target_fraction, fit$achieved
+      "[%s] Target density %.12g was missed. The closest achieved density was %.12g.",
+      scenario, fit$target, fit$achieved
     ), call. = FALSE)
   }
   forecast

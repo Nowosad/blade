@@ -94,7 +94,7 @@ run_pressure <- function(counts, capacity, target, J, pressure, costs, max_sweep
   }
 
   list(
-    counts = counts, pressure = pressure, sweeps = sweeps, achieved = achieved,
-    reached = direction * (achieved - target) >= 0
+    counts = counts, pressure = pressure, sweeps = sweeps, target = target,
+    achieved = achieved, reached = direction * (achieved - target) >= 0
   )
 }

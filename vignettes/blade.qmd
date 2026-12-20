@@ -57,6 +57,7 @@ names(scenarios)
 ```
 
 The result is a named list of `SpatRaster` objects in the order of the supplied `J` values.
+Repeated values get suffixes such as `_rep1` and `_rep2` in both the list and the raster layer names.
 Each 1,600 × 1,600 input map becomes an 80 × 80 grid of blocks.
 A simulated value of 0.75 means that 300 of the 400 cells in the block are non-forest.
 The output does not identify which 300 cells are non-forest.
@@ -66,6 +67,7 @@ The output does not identify which 300 cells are non-forest.
 Each simulation searches for a pressure that brings the regional share to the target.
 One sweep gives every block a chance to gain or lose one cell.
 The `max_sweeps` argument limits the number of sweeps for each trial pressure.
+If both trials end on the same side of the target, the search widens the pressure interval.
 
 ```{r}
 #| label: diagnostics
@@ -73,14 +75,16 @@ The `max_sweeps` argument limits the number of sweeps for each trial pressure.
 run_info <- function(x) {
   tags <- metags(x, layer = 1)
   values <- setNames(tags$value, tags$name)
-  values[c("target", "achieved", "reached", "sweeps")]
+  values[c("target", "achieved", "absolute_error", "reached", "sweeps")]
 }
 
 knitr::kable(do.call(rbind, lapply(scenarios, run_info)))
 ```
 
-A run can cross the target by a small amount, so check both `reached` and `achieved`.
-If no trial reaches the target, the function warns and returns the closest map it found.
+`reached` is true when the share reaches or crosses the target.
+For example, expanding to 55% of 24 cells takes at least 14 cells, or about 58.3%.
+Multiply `absolute_error` by 100 to get the difference in percentage points.
+If no trial reaches the target, the function warns and returns the closest final map.
 
 ## Compare the spatial patterns
 

@@ -37,10 +37,13 @@ retain only blocks where every pixel is valid.}
 }
 \value{
 \code{blade()} returns a single-layer \code{SpatRaster} of forecast block
-densities. \code{blade_scenarios()} returns a named list of these rasters in
-input order, with one raster per supplied coupling. Read a raster's
-run details with \code{terra::metags(result, layer = 1)}. Each run that
-misses the target returns its closest stopped map with a warning.
+densities. \code{blade_scenarios()} returns a named list in input order.
+For \code{J = c(0, 0, 0.1)}, both list entries and raster layers are named
+\code{J_0}, \code{J_0_rep1}, and \code{J_0.1}.
+
+Read run details with \code{terra::metags(result, layer = 1)}.
+\code{reached} indicates whether the trial met or crossed the target.
+\code{absolute_error} is \code{abs(achieved - target)} in fraction units.
 With \code{na_action = "mask"}, excluded blocks are \code{NA} in the forecast and
 the \code{excluded_valid_pixels} tag gives the number of valid input pixels
 dropped from mixed blocks.
@@ -49,6 +52,11 @@ dropped from mixed blocks.
 Allocate a prescribed focal-class density
 }
 \details{
+The simulation ignores rounding errors near whole cell counts.
+Each trial stops at the first target crossing or after \code{max_sweeps}.
+The function returns the closest map among trials that reached the target.
+If all trials miss, the function warns and returns the closest final map.
+
 \code{blade_scenarios()} reuses the starting block grid and its fitted
 costs, then searches for one pressure per coupling in input order.
 Use \code{set.seed()} before the call to reproduce the forecasts.
