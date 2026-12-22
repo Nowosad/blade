@@ -10,8 +10,8 @@ vignette: >
 ---
 
 Forest covers 10 of the 24 cells on this map.
-Suppose we want forest to cover 12 cells.
-How does `blade()` determine where this change might occur?
+If forest cover increases to 12 cells, where might the changes occur?
+`blade()` groups cells into blocks and forecasts the fraction of each block covered by forest.
 
 ```{r}
 #| message: false
@@ -98,8 +98,8 @@ However, do B and E have the same chance of gaining a second forest cell?
 
 ## The cost of gaining a forest cell
 
-Our block has $s = 4$ cells, so it can have $k = 0, 1, 2, 3$ or $4$ forest cells.
-In a block of four cells, there are four ways to place one or three forest cells, six ways to place two, and only one way to place none or all four.
+In a block of four cells, there are four ways to place one forest cell, six ways to place two and four ways to place three.
+An empty or fully forested block has only one possible arrangement.
 
 To account for this difference, `blade()` calculates a weight per arrangement, $w_k$.
 First, we count how many blocks contain exactly $k$ forest cells.
@@ -132,9 +132,9 @@ A fully forested block has weight $w_s = w_4 = 0.5$ because each block has $s = 
 No block starts full, but adding $0.5$ keeps $w_4$ positive so a block can still gain a fourth forest cell.
 
 How does `blade()` use these weights?
-First, it uses them to set a starting point for **pressure**, which controls how likely blocks are to gain or lose forest.
-Higher pressure makes gains less likely and losses more likely.
-The starting point, called the **reference pressure** $v_0$, gives empty and fully forested blocks the same baseline cost.
+To reach our target, `blade()` searches for a suitable pressure.
+Higher pressure makes forest gains less likely and losses more likely.
+The weights determine the **reference pressure** $v_0$, which gives empty and fully forested blocks the same baseline cost and serves as the center of the search.
 To calculate $v_0$, `blade()` takes the natural logarithm ($\log$) of the ratio of their weights and divides by the number of cells per block.
 
 $$
@@ -167,7 +167,8 @@ To calculate the **neighbor sum** $S_i$ for block $i$, add up the forest fractio
 
 We use the `J` argument to set the **spatial coupling strength** $J$, which controls how strongly neighboring blocks influence each other.
 Multiplying $J$ by the neighbor sum $S_i$ gives the **neighbor contribution** $J S_i$.
-We subtract this contribution from the regional pressure $v$ to obtain the **local pressure** $h_i = v - J S_i$.
+The **regional pressure** $v$ is the same for every block on the map.
+Subtracting each block's neighbor contribution gives its **local pressure** $h_i = v - J S_i$.
 Higher pressure discourages gains and favors losses.
 
 In our case, with $J = 1$, E's local pressure is 0.5 lower than B's, so **E is more likely to gain a cell**.
@@ -256,8 +257,7 @@ With that draw, B would lose its only forest cell, while E would gain a second.
 
 ## How does `blade()` make a forecast?
 
-Now, we know how to calculate the costs and probabilities for each block. 
-We can return to our main goal: to forecast a map with 12 forest cells.
+Let's return to our goal of forecasting a map with 12 forest cells.
 That's half the map, so we set `target_fraction = 0.5`.
 
 To run `blade()`, we provide the input raster (`x`) and choose the block side length (`blocks`), target forest fraction (`target_fraction`) and coupling strength (`J`).
@@ -293,9 +293,9 @@ The first two trials finish with 13 and 0 forest cells.
 Since our target of 12 lies between these totals, `blade()` tries the midpoint between the two pressures.
 Here the midpoint $v_0$ gives us exactly 12 forest cells.
 
-If both initial totals fall on the same side of the target, `blade()` widens the pressure interval and tries again, up to a preset limit.
-Once the totals fall on opposite sides of the target, `blade()` tests up to eight midpoints.
-If a trial misses the target, `blade()` keeps the half of the interval that still gives totals on opposite sides of the target.
+If both trials produce too much forest or both produce too little, `blade()` widens the pressure interval and tries again, up to a preset limit.
+Once the target lies between the two totals, `blade()` tests up to eight midpoints, stopping at an exact match.
+After each miss, it keeps the half of the interval whose totals still span the target.
 
 Among trials that meet or cross the target, `blade()` selects the map whose forest fraction is closest to the target.
 If no trial reaches or crosses the target, `blade()` issues a warning and returns the map that came closest.
