@@ -14,6 +14,38 @@ If forest cover increases to 12 cells, where might the changes occur?
 `blade()` groups cells into blocks and forecasts the fraction of each block covered by forest.
 
 ```{r}
+#| label: workflow
+#| echo: false
+#| message: false
+#| fig-width: 7
+#| fig-height: 1.3
+#| fig-cap: "Each trial starts from the original map and uses the same baseline costs."
+#| fig-alt: >-
+#|   Group cells into blocks and estimate costs once.
+#|   Run sweeps at different pressures, compare each result with the target and select the best forecast.
+library(ggplot2)
+
+greens <- hcl.colors(7, "Greens 3", rev = TRUE)
+ggplot() +
+  annotate("tile", x = 1:3, y = 0, width = 0.9, height = 2, fill = greens[2]) +
+  annotate("text", x = 1:3, y = 0.6, color = greens[6], fontface = "bold",
+           label = c("1. Prepare", "2. Simulate", "3. Select")) +
+  annotate("text", x = c(1, 1.95, 3), y = -0.25, size = 3.4,
+           label = c("Group cells into blocks\nEstimate costs",
+                     "Choose a pressure\nRun sweeps\nCheck the target",
+                     "Select the best trial\nReturn its map")) +
+  annotate("path", x = c(2.26, 2.38, 2.38, 2.26), y = c(-0.6, -0.6, 0.1, 0.1),
+           arrow = grid::arrow(length = grid::unit(1.5, "mm"))) +
+  annotate("text", x = c(1.5, 2.5), y = 0, label = "→", size = 5) +
+  coord_cartesian(expand = FALSE) +
+  theme_void()
+```
+
+## 1. Prepare
+
+### Divide the map into blocks
+
+```{r}
 #| message: false
 library(blade)
 library(terra)
@@ -26,8 +58,6 @@ x <- rast(rbind(
   c(1, 1,  0, 1,  1, 0)
 ))
 ```
-
-## Block-level aggregation
 
 Let's divide the map into six blocks and count the forest cells in each one.
 We use `1` for forest and `0` for non-forest.
@@ -65,7 +95,7 @@ library(tmap)
 ink <- "#22272b"
 paper <- "#fffffd"
 
-cover_colors <- hcl.colors(7, "Greens 3", rev = TRUE)[2:6]
+cover_colors <- greens[2:6]
 grid <- as.polygons(counts, aggregate = FALSE)
 
 grid_map <- function(cells, shade, label, title) {
@@ -96,7 +126,7 @@ Each has one forest cell, so both start at $n = k/s = 1/4$.
 Moving that cell anywhere within the same block would leave its forest fraction unchanged.
 However, do B and E have the same chance of gaining a second forest cell?
 
-## The cost of gaining a forest cell
+### Estimate the cost of gaining a forest cell
 
 In a block of four cells, there are four ways to place one forest cell, six ways to place two and four ways to place three.
 An empty or fully forested block has only one possible arrangement.
@@ -153,7 +183,9 @@ $$
 B and E both start with one forest cell, so we use the rows for one and two forest cells.
 For both blocks, the cost of gaining a second cell is $\Delta_1 = \log(0.625/0.250) - v_0 \approx `r round(cost[2], 3)`$.
 
-## The influence of neighboring blocks
+## 2. Simulate
+
+### How do neighboring blocks influence each other?
 
 In one **sweep** (a single iteration of the simulation), each block can gain or lose at most one forest cell.
 It can also remain unchanged.
@@ -235,8 +267,6 @@ The outcome depends on where the draw falls along the block's bar.
 #|   For E the chances are 48.1%, 8.7% and 43.1%, respectively.
 #|   A draw of 0.45 falls in B's loss interval and E's gain interval.
 
-library(ggplot2)
-
 move_colors <- setNames(hcl.colors(5, "BrBG")[2:4], c("Loss", "Stay", "Gain"))
 moves <- as.data.frame(as.table(probs))
 names(moves) <- c("block", "move", "p")
@@ -255,7 +285,7 @@ ggplot(moves, aes(p, block, fill = move)) +
 Look at the triangles marking a draw of **0.45**.
 With that draw, B would lose its only forest cell, while E would gain a second.
 
-## How does `blade()` make a forecast?
+### How does `blade()` find a suitable regional pressure?
 
 Let's return to our goal of forecasting a map with 12 forest cells.
 That's half the map, so we set `target_fraction = 0.5`.
@@ -277,8 +307,7 @@ set.seed(20)
 forecast <- blade(x, blocks = blocks, target_fraction = 0.5, J = 1, max_sweeps = 20)
 ```
 
-How does `blade()` find a suitable regional pressure?
-It first tries two pressures, aiming for one map with too much forest and another with too little.
+`blade()` first tries two pressures, aiming for one map with too much forest and another with too little.
 The starting pressures are $v_0 \pm (5 + |J|)$, where 5 is a rule of thumb for the initial distance from $v_0$ and $|J|$ accounts for spatial coupling.
 
 Let's see what happens in our example with $J = 1$.
@@ -296,6 +325,10 @@ Here the midpoint $v_0$ gives us exactly 12 forest cells.
 If both trials produce too much forest or both produce too little, `blade()` widens the pressure interval and tries again, up to a preset limit.
 Once the target lies between the two totals, `blade()` tests up to eight midpoints, stopping at an exact match.
 After each miss, it keeps the half of the interval whose totals still span the target.
+
+## 3. Select
+
+### Which forecast does `blade()` return?
 
 Among trials that meet or cross the target, `blade()` selects the map whose forest fraction is closest to the target.
 If no trial reaches or crosses the target, `blade()` issues a warning and returns the map that came closest.
