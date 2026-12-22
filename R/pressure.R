@@ -1,5 +1,5 @@
 # Fit one pressure per coupling using shared costs and the same starting grid.
-fit_pressures <- function(counts, capacity, target, J, max_sweeps) {
+fit_pressures <- function(counts, capacity, target, J, max_sweeps, tolerance = NULL) {
   grid <- counts
   # Compact masked grids for simulation and restore the excluded blocks on return.
   active <- if (anyNA(counts)) which(!is.na(counts))
@@ -9,8 +9,8 @@ fit_pressures <- function(counts, capacity, target, J, max_sweeps) {
   # Snap to a whole cell count only within floating-point roundoff.
   total_cells <- length(counts) * capacity
   nearest <- round(target * total_cells) / total_cells
-  tolerance <- min(4 * .Machine$double.eps * nearest, 0.5 / total_cells)
-  if (abs(target - nearest) <= tolerance) target <- nearest
+  roundoff <- min(4 * .Machine$double.eps * nearest, 0.5 / total_cells)
+  if (abs(target - nearest) <= roundoff) target <- nearest
 
   initial <- sum(counts) / total_cells
   if (initial == target) {
@@ -30,16 +30,23 @@ fit_pressures <- function(counts, capacity, target, J, max_sweeps) {
       run_pressure(counts, capacity, target, coupling, pressure, costs, max_sweeps,
                    neighborhood)
     }
-    fit <- fit_pressure(simulate, costs$reference, target, coupling)
+    fit <- fit_pressure(simulate, costs$reference, target, coupling, tolerance)
     if (!is.null(active)) fit$counts <- replace(grid, active, fit$counts)
     fit
   })
 }
 
-# Search trial pressures for one coupling and retain the best simulated fit.
-fit_pressure <- function(simulate, reference, target, J) {
+# Allow for subtraction roundoff at either edge of a positive tolerance band.
+within_tolerance <- function(achieved, target, tolerance) {
+  if (is.null(tolerance) || tolerance == 0) return(achieved == target)
+  roundoff <- 4 * .Machine$double.eps * max(achieved, target)
+  abs(achieved - target) <= tolerance + roundoff
+}
+
+# Only midpoint trials can end the search early on a nonzero error.
+fit_pressure <- function(simulate, reference, target, J, tolerance = NULL) {
   best <- NULL
-  # Track the best trial independently of the signs used to update the bracket.
+  # Keep the best endpoint in case the target cannot be bracketed.
   evaluate <- function(pressure) {
     trial <- simulate(pressure)
     best <<- better_trial(best, trial, target)
@@ -64,15 +71,15 @@ fit_pressure <- function(simulate, reference, target, J) {
   # Bisect the bracket, replacing the endpoint on the midpoint's side of the target.
   for (step in seq_len(8L)) {
     midpoint <- lower / 2 + upper / 2
-    midpoint_side <- evaluate(midpoint)
-    if (midpoint_side == 0) break
-    if (midpoint_side == lower_side) {
+    trial <- simulate(midpoint)
+    if (within_tolerance(trial$achieved, target, tolerance)) return(trial)
+    if (sign(trial$achieved - target) == lower_side) {
       lower <- midpoint
     } else {
       upper <- midpoint
     }
   }
-  best
+  trial
 }
 
 # Prefer trials that reached the target, then minimize the absolute density error.

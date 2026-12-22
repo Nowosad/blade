@@ -32,9 +32,9 @@ stopifnot(
 partial <- tryCatch(blade(x, 3L, 0.5, 0.1), error = conditionMessage)
 stopifnot(grepl("1 extra rows and 0 extra columns", partial, fixed = TRUE))
 
-set.seed(42)
+set.seed(5)
 increased <- blade(x, 2L, target_fraction = 0.55, J = 0.1, max_sweeps = 20L)
-set.seed(42)
+set.seed(5)
 repeat_run <- blade(x, 2L, 0.55, 0.1, max_sweeps = 20L)
 decreased <- blade(x, 2L, 0.30, 0, max_sweeps = 20L)
 stopifnot(
@@ -48,8 +48,30 @@ stopifnot(
   tags(decreased)[["reached"]] == "TRUE"
 )
 
+# The eighth midpoint wins even when an earlier midpoint was closer and crossed.
+# With lower = -5 and upper = 5, the first seven midpoints replace the lower end.
+simulate <- function(pressure) {
+  achieved <- if (pressure < 4.95) 0.51 else 0.3
+  list(pressure = pressure, achieved = achieved, reached = achieved >= 0.5)
+}
+last <- blade:::fit_pressure(simulate, reference = 0, target = 0.5, J = 0)
+stopifnot(last$pressure == 5 - 10 / 256, last$achieved == 0.3, !last$reached)
+
+early <- blade:::fit_pressure(simulate, 0, 0.5, 0, tolerance = 0.01)
+stopifnot(early$pressure == 0, early$achieved == 0.51,
+          identical(last, blade:::fit_pressure(simulate, 0, 0.5, 0, tolerance = 0)))
+
+# An exact match at either an endpoint or a midpoint ends the search.
+exact <- function(pressure) {
+  list(pressure = pressure, achieved = 0.5 - pressure / 20, reached = pressure <= 0)
+}
+for (reference in c(-5, 0, 5)) {
+  fit <- blade:::fit_pressure(exact, reference, target = 0.5, J = 0)
+  stopifnot(fit$pressure == 0, fit$achieved == 0.5)
+}
+
 # Names on numeric inputs must not become part of the layer tags.
-set.seed(42)
+set.seed(5)
 named_run <- blade(x, c(side = 2L), c(scenario = 0.55), c(weak = 0.1),
                    max_sweeps = c(limit = 20L))
 stopifnot(
@@ -59,10 +81,10 @@ stopifnot(
 
 # A second zero coupling must remain distinguishable from J = 0.1.
 couplings <- c(0, 0, 0.1)
-set.seed(58)
+set.seed(8)
 scenarios <- blade_scenarios(x, 2L, 0.55, couplings, max_sweeps = 20L)
 scenario_seed <- .Random.seed
-set.seed(58)
+set.seed(8)
 single <- lapply(couplings, function(J) blade(x, 2L, 0.55, J, max_sweeps = 20L))
 stopifnot(
   identical(names(scenarios), c("J_0", "J_0_rep1", "J_0.1")),
@@ -109,20 +131,25 @@ one_step <- blade:::run_pressure(
 stopifnot(identical(one_step$sweeps, 1),
           .Machine$integer.max + one_step$sweeps == 2^31)
 
-warning_messages <- character()
-misses <- withCallingHandlers(
-  blade_scenarios(x, 2L, 1, couplings, max_sweeps = 1L),
-  warning = function(w) {
-    warning_messages <<- c(warning_messages, conditionMessage(w))
+expect_warnings <- function(expr, scenarios, pattern = "was missed") {
+  messages <- character()
+  result <- withCallingHandlers(expr, warning = function(w) {
+    messages <<- c(messages, conditionMessage(w))
     invokeRestart("muffleWarning")
-  }
+  })
+  stopifnot(length(messages) == length(scenarios),
+            all(startsWith(messages, paste0("[", scenarios, "] "))),
+            all(grepl(pattern, messages, fixed = TRUE)))
+  result
+}
+
+misses <- expect_warnings(
+  blade_scenarios(x, 2L, 1, couplings, max_sweeps = 1L),
+  c("J_0", "J_0_rep1", "J_0.1")
 )
 missed <- misses[[1L]]
 missed_density <- terra::as.matrix(missed, wide = TRUE)
-prefixes <- paste0("[", names(misses), "] Target density 1 was missed")
 stopifnot(
-  length(warning_messages) == length(prefixes),
-  all(startsWith(warning_messages, prefixes)),
   tags(missed)[["reached"]] == "FALSE",
   tags(missed)[["sweeps"]] == "1",
   isTRUE(all.equal(as.numeric(tags(missed)[["achieved"]]), mean(missed_density))),
@@ -152,7 +179,9 @@ for (target in 5 / 27 + c(-1, 1) * .Machine$double.eps / 4) {
     identical(.Random.seed, seed_before)
   )
 }
-small_change <- blade(strip, 3L, 5 / 27 + 1e-12, 0.1, max_sweeps = 10L)
+small_change <- expect_warnings(
+  blade(strip, 3L, 5 / 27 + 1e-12, 0.1, max_sweeps = 10L), "J_0.1"
+)
 stopifnot(as.numeric(tags(small_change)[["sweeps"]]) > 0)
 
 # Roundoff on either side of 1/4 must not trigger an extra sweep.
@@ -178,7 +207,11 @@ stopifnot(isTRUE(all.equal(up_flux[1:4], down_flux[2:5])))
 
 # Rate lookups preserve the forecast and the draw order of seeded fits.
 set.seed(917L, kind = "Mersenne-Twister")
-fits <- blade_scenarios(x, 1L, 0.56, c(0, 0.1, 2, -2), max_sweeps = 25L)
+# Three final midpoints miss the target despite earlier crossings.
+fits <- expect_warnings(
+  blade_scenarios(x, 1L, 0.56, c(0, 0.1, 2, -2), max_sweeps = 25L),
+  c("J_0.1", "J_2", "J_-2")
+)
 fit_seed <- .Random.seed
 cells <- vapply(fits, function(fit) paste0(terra::values(fit), collapse = ""), "")
 sweeps <- vapply(fits, function(fit) as.integer(tags(fit)[["sweeps"]]), 0L)
@@ -186,10 +219,10 @@ set.seed(917L, kind = "Mersenne-Twister")
 invisible(runif(16152L))
 stopifnot(
   identical(unname(cells), c(
-    "001110111011110100111000", "111101000110100010111011",
-    "101000011110001111011110", "101001010111001011101110"
+    "111101000000111100111110", "101100001011001110000100",
+    "000000000000000000000000", "001000001101000101000001"
   )),
-  identical(unname(sweeps), c(20L, 1L, 22L, 4L)),
+  identical(unname(sweeps), c(13L, 25L, 25L, 25L)),
   identical(.Random.seed, fit_seed)
 )
 
@@ -202,28 +235,35 @@ masked <- terra::writeRaster(
   tempfile(fileext = ".tif"), datatype = "INT1U"
 )
 expected_mask <- c(FALSE, TRUE, FALSE, FALSE, FALSE, TRUE)
+set.seed(32)
+batch <- blade_scenarios(masked, 2, 0.5, couplings, 20, "mask", tolerance = 1)
+stopifnot(all(vapply(batch, function(m) tags(m)[["within_tolerance"]] == "TRUE", logical(1))))
 set.seed(56L)
 seed_before <- .Random.seed
-same <- blade(masked, 2L, 7 / 16 + .Machine$double.eps / 4, 0.6, na_action = "mask")
+same <- blade(masked, 2L, 7 / 16 + .Machine$double.eps / 4, 0.6, na_action = "mask", tolerance = 0)
 same_values <- as.vector(terra::values(same))
 stopifnot(
   terra::compareGeom(same, unchanged),
   identical(is.na(same_values), expected_mask),
   identical(same_values[!expected_mask], c(0, 3, 3, 1) / 4),
-  tags(same)[["sweeps"]] == "0",
+  tags(same)[["sweeps"]] == "0", tags(same)[["within_tolerance"]] == "TRUE",
   tags(same)[["excluded_valid_pixels"]] == "3",
   identical(.Random.seed, seed_before)
 )
 
 set.seed(56L)
-masked_fits <- blade_scenarios(masked, 2L, 0.61, c(0, 0.6), max_sweeps = 20L,
-                               na_action = "mask")
+masked_fits <- expect_warnings(
+  blade_scenarios(masked, 2L, 0.61, c(0, 0.6), max_sweeps = 20L, na_action = "mask"),
+  "J_0"
+)
+stopifnot(tags(masked_fits[[1]])[["reached"]] == "FALSE",
+          tags(masked_fits[[2]])[["reached"]] == "TRUE")
 for (fit in masked_fits) {
   cells <- as.vector(terra::values(fit))
   achieved <- mean(cells, na.rm = TRUE)
   stopifnot(
     identical(is.na(cells), expected_mask),
-    achieved >= 0.61,
+    identical(achieved >= 0.61, as.logical(tags(fit)[["reached"]])),
     isTRUE(all.equal(achieved, as.numeric(tags(fit)[["achieved"]]))),
     tags(fit)[["excluded_valid_pixels"]] == "3"
   )
@@ -240,3 +280,35 @@ stopifnot(
   grepl("no fully valid blocks",
         tryCatch(blade(no_full_block, 2L, 0.61, 0, na_action = "mask"), error = conditionMessage))
 )
+
+# Check both edges of the tolerance interval.
+for (bad in list(-0.1, 1.1, NA_real_, NaN, Inf, "0", c(0, 1), matrix(0))) {
+  stopifnot(inherits(try(blade(x, 2, 0.5, 1, tolerance = bad), silent = TRUE), "try-error"))
+}
+stopifnot(
+  !("within_tolerance" %in% names(tags(unchanged))),
+  !blade:::within_tolerance(11 / 24, 0.5, 1 / 24 - 1e-12),
+  !blade:::within_tolerance(13 / 24, 0.5, 1 / 24 - 1e-12)
+)
+
+# One cell on either side is acceptable, even if the trial ran out of sweeps.
+set.seed(96)
+below <- blade(x, 2, 0.5, 1, max_sweeps = 20, tolerance = 1 / 24)
+set.seed(3)
+above <- blade(x, 2, 0.5, 1, max_sweeps = 20, tolerance = c(margin = 1 / 24))
+set.seed(10)
+contract <- blade(x, 2, 8 / 24, 1, max_sweeps = 20, tolerance = 1 / 24)
+stopifnot(
+  sum(terra::values(below)) * 4 == 11, tags(below)[["reached"]] == "FALSE",
+  tags(below)[["sweeps"]] == "20", tags(below)[["within_tolerance"]] == "TRUE",
+  sum(terra::values(above)) * 4 == 13, tags(above)[["within_tolerance"]] == "TRUE",
+  sum(terra::values(contract)) * 4 == 7, tags(contract)[["within_tolerance"]] == "TRUE",
+  isTRUE(all.equal(as.numeric(tags(above)[["tolerance"]]), 1 / 24))
+)
+
+# Zero tolerance keeps the same trial but flags even a small overshoot.
+set.seed(5)
+strict <- expect_warnings(blade(x, 2, 0.55, 0.1, 20, tolerance = 0),
+                          "J_0.1", "exceeds tolerance 0 ")
+stopifnot(identical(terra::values(strict), terra::values(increased)),
+          tags(strict)[["reached"]] == "TRUE", tags(strict)[["within_tolerance"]] == "FALSE")

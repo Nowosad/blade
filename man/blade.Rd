@@ -5,7 +5,15 @@
 \alias{blade_scenarios}
 \title{Allocate a prescribed focal-class density}
 \usage{
-blade(x, blocks, target_fraction, J, max_sweeps = 2000L, na_action = "error")
+blade(
+  x,
+  blocks,
+  target_fraction,
+  J,
+  max_sweeps = 2000L,
+  na_action = "error",
+  tolerance = NULL
+)
 
 blade_scenarios(
   x,
@@ -13,7 +21,8 @@ blade_scenarios(
   target_fraction,
   J,
   max_sweeps = 2000L,
-  na_action = "error"
+  na_action = "error",
+  tolerance = NULL
 )
 }
 \arguments{
@@ -34,6 +43,9 @@ of strengths for \code{blade_scenarios()}. Zero gives independent blocks.}
 
 \item{na_action}{Use \code{"error"} to require complete input, or \code{"mask"} to
 retain only blocks where every pixel is valid.}
+
+\item{tolerance}{Optional absolute margin around \code{target_fraction}, from
+0 to 1. For example, \code{0.001} allows 0.1 percentage points either way.}
 }
 \value{
 \code{blade()} returns a single-layer \code{SpatRaster} of forecast block
@@ -44,6 +56,8 @@ For \code{J = c(0, 0, 0.1)}, both list entries and raster layers are named
 Read run details with \code{terra::metags(result, layer = 1)}.
 \code{reached} indicates whether the trial met or crossed the target.
 \code{absolute_error} is \code{abs(achieved - target)} in fraction units.
+With a numeric \code{tolerance}, the tags also record its value and whether
+the returned map is \code{within_tolerance}.
 With \code{na_action = "mask"}, excluded blocks are \code{NA} in the forecast and
 the \code{excluded_valid_pixels} tag gives the number of valid input pixels
 dropped from mixed blocks.
@@ -54,8 +68,15 @@ Allocate a prescribed focal-class density
 \details{
 The simulation ignores rounding errors near whole cell counts.
 Each trial stops at the first target crossing or after \code{max_sweeps}.
-The function returns the closest map among trials that reached the target.
-If all trials miss, the function warns and returns the closest final map.
+An exact match ends the search. Once two trials bracket the target,
+the search returns the first midpoint within \code{tolerance} or the eighth
+midpoint if none qualifies. Without a bracket, it returns the closest
+endpoint, preferring trials that crossed the target.
+
+By default (\code{NULL}), only an exact match ends the search early and
+the function warns if the returned trial missed the target.
+A numeric tolerance triggers a warning only outside the margin.
+Use \code{0} to warn about any deviation, including overshoots.
 
 \code{blade_scenarios()} reuses the starting block grid and its fitted
 costs, then searches for one pressure per coupling in input order.
@@ -69,12 +90,12 @@ x <- terra::rast(nrows = 4, ncols = 6, vals = c(
   1, 0, 0, 0, 1, 0,
   1, 1, 0, 1, 1, 0
 ))
-set.seed(42)
+set.seed(5)
 forecast <- blade(x, blocks = 2, target_fraction = 0.55, J = 0.1, max_sweeps = 20)
 terra::as.matrix(forecast, wide = TRUE)
 terra::metags(forecast, layer = 1)
 
-set.seed(58)
+set.seed(5)
 scenarios <- blade_scenarios(x, 2, 0.55, J = c(0.1, 0), max_sweeps = 20)
 names(scenarios)
 }

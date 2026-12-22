@@ -22,7 +22,7 @@ If forest cover increases to 12 cells, where might the changes occur?
 #| fig-cap: "Each trial starts from the original map and uses the same baseline costs."
 #| fig-alt: >-
 #|   Group cells into blocks and estimate costs once.
-#|   Run sweeps at different pressures, compare each result with the target and select the best forecast.
+#|   Run sweeps at different pressures and return the first exact match or the last midpoint map.
 library(ggplot2)
 
 greens <- hcl.colors(7, "Greens 3", rev = TRUE)
@@ -33,7 +33,7 @@ ggplot() +
   annotate("text", x = c(1, 1.95, 3), y = -0.25, size = 3.4,
            label = c("Group cells into blocks\nEstimate costs",
                      "Choose a pressure\nRun sweeps\nCheck the target",
-                     "Select the best trial\nReturn its map")) +
+                     "Use the exact match\nor last midpoint")) +
   annotate("path", x = c(2.26, 2.38, 2.38, 2.26), y = c(-0.6, -0.6, 0.1, 0.1),
            arrow = grid::arrow(length = grid::unit(1.5, "mm"))) +
   annotate("text", x = c(1.5, 2.5), y = 0, label = "→", size = 5) +
@@ -320,18 +320,24 @@ Let's see what happens in our example with $J = 1$.
 
 The first two trials finish with 13 and 0 forest cells.
 Since our target of 12 lies between these totals, `blade()` tries the midpoint between the two pressures.
-Here the midpoint $v_0$ gives us exactly 12 forest cells.
 
 If both trials produce too much forest or both produce too little, `blade()` widens the pressure interval and tries again, up to a preset limit.
-Once the target lies between the two totals, `blade()` tests up to eight midpoints, stopping at an exact match.
+By default, once the target lies between the two totals, `blade()` tests up to eight midpoints and stops at an exact match.
 After each miss, it keeps the half of the interval whose totals still span the target.
 
 ## 3. Select
 
 ### Which forecast does `blade()` return?
 
-Among trials that meet or cross the target, `blade()` selects the map whose forest fraction is closest to the target.
-If no trial reaches or crosses the target, `blade()` issues a warning and returns the map that came closest.
+Here the first midpoint $v_0$ gives us exactly 12 forest cells.
+By default (`tolerance = NULL`), if no midpoint matches exactly, `blade()` returns the eighth midpoint map, even if an earlier trial came closer.
+
+What if one extra or missing forest cell is acceptable?
+Set `tolerance = 1/24` to accept the first midpoint with 11, 12 or 13 forest cells.
+The 13 cells in the first row come from an endpoint, so they do not stop the search.
+
+If the trials never bracket the target, `blade()` returns the closest endpoint map, preferring trials that crossed the target.
+By default, it warns if the map falls short, and with a numeric tolerance it warns if the map falls outside the margin.
 Use `metags(forecast, layer = 1)` to check the selected pressure and sweep count.
 
 Which blocks changed?
@@ -371,6 +377,7 @@ Let's repeat the full search 500 times and count how often each block finishes w
 
 ```{r}
 #| label: repeated-allocations
+#| warning: false
 
 set.seed(21)
 maps <- blade_scenarios(x, blocks = blocks, target_fraction = 0.5,
@@ -379,11 +386,16 @@ maps <- blade_scenarios(x, blocks = blocks, target_fraction = 0.5,
 # Each column holds one forecast.
 final <- s * values(rast(maps))
 rownames(final) <- names(before)
+totals <- colSums(final)
 gain_pct <- 100 * rowMeans(final > before)
+exact_pct <- round(100 * rowMeans(final[, totals == 12] > before), 1)
 ```
 
 E gained forest in **`r gain_pct["E"]`%** of forecasts, compared with **`r gain_pct["B"]`%** for B.
-Of the 500 forecasts, `r sum(colSums(final) == 12)` finished with exactly 12 forest cells and `r sum(colSums(final) == 13)` finished with 13.
-Because several blocks can gain forest in the same sweep, the total can jump from 11 to 13 without ever hitting 12.
+Among forecasts with exactly 12 forest cells, E still gained more often (`r exact_pct["E"]`% versus `r exact_pct["B"]`% for B).
 
-<!-- For a comparison with observed maps, see `vignette("blade", package = "blade")`, where `1` denotes non-forest. -->
+Of the 500 forecasts, `r sum(totals == 12)` hit the target exactly, `r sum(totals > 12)` exceeded it and `r sum(totals < 12)` fell short.
+Several blocks can gain forest in the same sweep, so the total can jump from 11 to 13.
+A trial that runs out of sweeps can finish below 12.
+
+<!-- For an example with observed maps, see `vignette("blade", package = "blade")`, where `1` denotes non-forest. -->

@@ -12,10 +12,19 @@
 #' @param max_sweeps Maximum number of synchronous sweeps per trial pressure.
 #' @param na_action Use `"error"` to require complete input, or `"mask"` to
 #'   retain only blocks where every pixel is valid.
+#' @param tolerance Optional absolute margin around `target_fraction`, from
+#'   0 to 1. For example, `0.001` allows 0.1 percentage points either way.
 #' @details The simulation ignores rounding errors near whole cell counts.
 #'   Each trial stops at the first target crossing or after `max_sweeps`.
-#'   The function returns the closest map among trials that reached the target.
-#'   If all trials miss, the function warns and returns the closest final map.
+#'   An exact match ends the search. Once two trials bracket the target,
+#'   the search returns the first midpoint within `tolerance` or the eighth
+#'   midpoint if none qualifies. Without a bracket, it returns the closest
+#'   endpoint, preferring trials that crossed the target.
+#'
+#'   By default (`NULL`), only an exact match ends the search early and
+#'   the function warns if the returned trial missed the target.
+#'   A numeric tolerance triggers a warning only outside the margin.
+#'   Use `0` to warn about any deviation, including overshoots.
 #'
 #'   `blade_scenarios()` reuses the starting block grid and its fitted
 #'   costs, then searches for one pressure per coupling in input order.
@@ -28,6 +37,8 @@
 #'   Read run details with `terra::metags(result, layer = 1)`.
 #'   `reached` indicates whether the trial met or crossed the target.
 #'   `absolute_error` is `abs(achieved - target)` in fraction units.
+#'   With a numeric `tolerance`, the tags also record its value and whether
+#'   the returned map is `within_tolerance`.
 #'   With `na_action = "mask"`, excluded blocks are `NA` in the forecast and
 #'   the `excluded_valid_pixels` tag gives the number of valid input pixels
 #'   dropped from mixed blocks.
@@ -39,23 +50,23 @@
 #'   1, 0, 0, 0, 1, 0,
 #'   1, 1, 0, 1, 1, 0
 #' ))
-#' set.seed(42)
+#' set.seed(5)
 #' forecast <- blade(x, blocks = 2, target_fraction = 0.55, J = 0.1, max_sweeps = 20)
 #' terra::as.matrix(forecast, wide = TRUE)
 #' terra::metags(forecast, layer = 1)
 #'
-#' set.seed(58)
+#' set.seed(5)
 #' scenarios <- blade_scenarios(x, 2, 0.55, J = c(0.1, 0), max_sweeps = 20)
 #' names(scenarios)
 #' @export
 blade <- function(x, blocks, target_fraction, J, max_sweeps = 2000L,
-                  na_action = "error") {
+                  na_action = "error", tolerance = NULL) {
   assert_finite_numeric(J, len = 1L)
-  blade_forecasts(x, blocks, target_fraction, J, max_sweeps, na_action)[[1L]]
+  blade_forecasts(x, blocks, target_fraction, J, max_sweeps, na_action, tolerance)[[1L]]
 }
 
 # Prepare the shared block grid and return one forecast raster per coupling.
-blade_forecasts <- function(x, blocks, target_fraction, J, max_sweeps, na_action) {
+blade_forecasts <- function(x, blocks, target_fraction, J, max_sweeps, na_action, tolerance) {
   na_action <- match.arg(na_action, c("error", "mask"))
   stopifnot(
     "`x` must be a single-layer SpatRaster with values." =
@@ -65,6 +76,10 @@ blade_forecasts <- function(x, blocks, target_fraction, J, max_sweeps, na_action
   assert_finite_numeric(target_fraction, len = 1L)
   stopifnot("`target_fraction` must be between 0 and 1." =
               target_fraction >= 0 && target_fraction <= 1)
+  if (!is.null(tolerance)) {
+    assert_finite_numeric(tolerance, len = 1L)
+    stopifnot("`tolerance` must be between 0 and 1." = tolerance >= 0 && tolerance <= 1)
+  }
   assert_positive_whole_number(max_sweeps)
   # Above this limit adding one to a double can leave the counter unchanged.
   stopifnot("`max_sweeps` must not exceed 2^53." = max_sweeps <= 2^53)
@@ -86,10 +101,10 @@ blade_forecasts <- function(x, blocks, target_fraction, J, max_sweeps, na_action
   capacity <- blocks^2
   # Subtract the retained block capacity to count valid pixels lost from mixed blocks.
   excluded_pixels <- if (allow_missing) valid_cells - sum(!is.na(counts)) * capacity
-  fits <- fit_pressures(counts, capacity, target_fraction, J, max_sweeps)
+  fits <- fit_pressures(counts, capacity, target_fraction, J, max_sweeps, tolerance)
   names(fits) <- make.unique(paste0("J_", J), sep = "_rep")
   Map(function(fit, coupling, scenario) {
-    forecast_raster(block_grid, capacity, fit, coupling, excluded_pixels, scenario)
+    forecast_raster(block_grid, capacity, fit, coupling, excluded_pixels, scenario, tolerance)
   }, fits, J, names(fits))
 }
 
@@ -111,7 +126,7 @@ assert_positive_whole_number <- function(x, .var.name = checkmate::vname(x)) {
 }
 
 # Convert fitted counts to block densities and attach the trial metadata.
-forecast_raster <- function(block_grid, capacity, fit, J, excluded_pixels, scenario) {
+forecast_raster <- function(block_grid, capacity, fit, J, excluded_pixels, scenario, tolerance) {
   # Transpose before flattening to write cells in raster row order.
   forecast <- terra::rast(
     block_grid, vals = as.vector(t(fit$counts)) / capacity, names = scenario
@@ -119,15 +134,24 @@ forecast_raster <- function(block_grid, capacity, fit, J, excluded_pixels, scena
   metadata <- fit[c("pressure", "sweeps", "target", "achieved", "reached")]
   metadata$J <- J
   metadata$absolute_error <- abs(fit$achieved - fit$target)
+  if (!is.null(tolerance)) {
+    metadata$tolerance <- tolerance
+    metadata$within_tolerance <- within_tolerance(fit$achieved, fit$target, tolerance)
+  }
   metadata$excluded_valid_pixels <- excluded_pixels
 
   # Convert each scalar separately so paste() never deparses named values.
   values <- vapply(metadata, as.character, character(1L))
   terra::metags(forecast, layer = 1L) <- paste(names(metadata), values, sep = "=")
 
-  if (!fit$reached) {
+  if (isFALSE(metadata$within_tolerance)) {
     warning(sprintf(
-      "[%s] Target density %.12g was missed. The closest achieved density was %.12g.",
+      "[%s] Absolute error %.12g exceeds tolerance %.12g (target %.12g, achieved %.12g).",
+      scenario, metadata$absolute_error, tolerance, fit$target, fit$achieved
+    ), call. = FALSE)
+  } else if (is.null(tolerance) && !fit$reached) {
+    warning(sprintf(
+      "[%s] Target density %.12g was missed. The returned trial achieved %.12g.",
       scenario, fit$target, fit$achieved
     ), call. = FALSE)
   }

@@ -67,7 +67,8 @@ The output does not identify which 300 cells are non-forest.
 Each simulation searches for a pressure that brings the regional share to the target.
 One sweep gives every block a chance to gain or lose one cell.
 The `max_sweeps` argument limits the number of sweeps for each trial pressure.
-If both trials end on the same side of the target, the search widens the pressure interval.
+Once two trials bracket the target, the search tests up to eight midpoints.
+By default, it returns the first exact match or the eighth midpoint map.
 
 ```{r}
 #| label: diagnostics
@@ -81,10 +82,14 @@ run_info <- function(x) {
 knitr::kable(do.call(rbind, lapply(scenarios, run_info)))
 ```
 
-`reached` is true when the share reaches or crosses the target.
-For example, expanding to 55% of 24 cells takes at least 14 cells, or about 58.3%.
+`reached` tells us whether the returned trial met or crossed the target.
 Multiply `absolute_error` by 100 to get the difference in percentage points.
-If no trial reaches the target, the function warns and returns the closest final map.
+
+With `J = 0`, the final trial ran out of sweeps about 0.61 percentage points below the target, triggering a warning.
+With `J = 0.1`, it crossed the target by less than 0.01 percentage points.
+
+To accept the first midpoint within 0.1 percentage points of the target, set `tolerance = 0.001`.
+A map just below the target can then have `within_tolerance = TRUE` and `reached = FALSE`.
 
 ## Compare the spatial patterns
 
@@ -123,9 +128,8 @@ block_mae <- function(x) {
 round(vapply(scenarios, block_mae, numeric(1)), 2)
 ```
 
-Both simulations came close to the regional target, yet their block shares differed from the observed values by about nine percentage points on average.
-These scores describe one random draw per scenario.
-Repeat the comparison with several seeds before drawing conclusions about `J`.
+The mean block error was lower for `J = 0` even though `J = 0.1` came closer to the regional target.
+To compare the spatial effect of `J`, repeat the simulations with several seeds and compare maps with similar regional totals.
 
 ## Use your own raster
 
