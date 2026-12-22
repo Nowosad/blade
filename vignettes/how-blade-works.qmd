@@ -178,17 +178,18 @@ With $J = 0$ their chances are equal, and with $J < 0$ the advantage reverses.
 Think about the four cells in B or E.
 Three non-forest cells are available for a gain ($3/4$) and one forest cell is available for a loss ($1/4$).
 
-To find the probability of each move, we multiply the fraction of available cells by the probability of accepting the move.
-For a block with $k$ forest cells and forest fraction $n = k/s$, the available fraction is $1-n$ for a gain and $n$ for a loss.
+To find the probability of each move, we multiply two factors.
 
 $$
 \begin{aligned}
-P(\text{gain}) &= \frac{1-n}{1 + e^{h_i + \Delta_k}} && (k<s),\\
-P(\text{loss}) &= \frac{n}{1 + e^{-h_i - \Delta_{k-1}}} && (k>0).
+P(\text{gain}) &= (1-n) \times \frac{1}{1 + e^{h_i + \Delta_k}} && (k<s),\\
+P(\text{loss}) &= n \times \frac{1}{1 + e^{-h_i - \Delta_{k-1}}} && (k>0).
 \end{aligned}
 $$
 
-The denominator combines the local pressure and the cost of the move.
+The first is the fraction of cells available for the move, $1-n$ for a gain and $n$ for a loss.
+The second is the **acceptance probability**, which depends on the local pressure and the cost of the move.
+In R, we can calculate this probability with `plogis()`.
 
 Why do the two formulas use different costs?
 In B and E, a gain takes the count from one to two, so we use $\Delta_1$.
@@ -207,8 +208,10 @@ h <- v0 - J * neighbors
 
 # cost[1] is for 0 to 1 and cost[2] is for 1 to 2.
 accept_gain <- plogis(-h - cost[2])
+accept_loss <- plogis(h + cost[1])
+
 gain <- (3 / 4) * accept_gain
-loss <- (1 / 4) * plogis(h + cost[1])
+loss <- (1 / 4) * accept_loss
 probs <- cbind(Gain = gain, Loss = loss, Stay = 1 - gain - loss)
 ```
 
@@ -274,16 +277,11 @@ set.seed(20)
 forecast <- blade(x, blocks = blocks, target_fraction = 0.5, J = 1, max_sweeps = 20)
 ```
 
-How do we find a suitable regional pressure?
-We start by testing two pressures, one below and one above $v_0$.
-The aim is to find one that produces too little forest and another that produces too much.
+How does `blade()` find a suitable regional pressure?
+It first tries two pressures, aiming for one map with too much forest and another with too little.
+The starting pressures are $v_0 \pm (5 + |J|)$, where 5 is a rule of thumb for the initial distance from $v_0$ and $|J|$ accounts for spatial coupling.
 
-The starting pressures are $v_0 \pm (5 + |J|)$.
-The model uses 5 as a rule of thumb for how far to search on either side of $v_0$ and adds $|J|$ to allow for spatial coupling.
-With $J = 1$, the first two pressures are $v_0 - 6$ and $v_0 + 6$.
-
-With this seed, the first trial overshoots the target by one cell and the second falls short.
-Since the two totals lie on opposite sides of 12, `blade()` tries the midpoint between the two pressures.
+Let's see what happens in our example with $J = 1$.
 
 | Trial | Pressure | Sweeps | Final forest cells |
 |:------|---------:|-------:|-------------------:|
@@ -291,8 +289,13 @@ Since the two totals lie on opposite sides of 12, `blade()` tries the midpoint b
 | Upper endpoint | $v_0 + 6$ | 20 | 0 |
 | **Midpoint** | $v_0$ | **1** | **12** |
 
-Here the midpoint hits 12 exactly.
-If needed, `blade()` widens the pressure interval to find totals on either side of the target, then tests up to eight successive midpoints.
+The first two trials finish with 13 and 0 forest cells.
+Since our target of 12 lies between these totals, `blade()` tries the midpoint between the two pressures.
+Here the midpoint $v_0$ gives us exactly 12 forest cells.
+
+If both initial totals fall on the same side of the target, `blade()` widens the pressure interval and tries again, up to a preset limit.
+Once the totals fall on opposite sides of the target, `blade()` tests up to eight midpoints.
+If a trial misses the target, `blade()` keeps the half of the interval that still gives totals on opposite sides of the target.
 
 Among trials that meet or cross the target, `blade()` selects the map whose forest fraction is closest to the target.
 If no trial reaches or crosses the target, `blade()` issues a warning and returns the map that came closest.
