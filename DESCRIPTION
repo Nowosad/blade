@@ -19,9 +19,11 @@ Imports:
     stats,
     terra (>= 1.8-5)
 Suggests:
+    ggplot2,
     knitr,
     quarto (>= 1.4),
-    rmarkdown
+    rmarkdown,
+    tmap (>= 4.0)
 VignetteBuilder: quarto
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)

@@ -1,10 +1,10 @@
 ---
-title: "How blade (*Block-Level Allocation via Density-Functional Evolution*) works"
+title: "How blade (*block-level allocation via density-functional evolution*) works"
 format:
   html:
     html-math-method: mathml
 vignette: >
-  %\VignetteIndexEntry{How blade works on a 24-cell map}
+  %\VignetteIndexEntry{How blade (block-level allocation via density-functional evolution) works}
   %\VignetteEngine{quarto::html}
   %\VignetteEncoding{UTF-8}
 ---
