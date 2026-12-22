@@ -93,10 +93,10 @@ tmap_arrange(input, cover_map(n, "Forest cover by block"), ncol = 2)
 
 Look at the two middle blocks, **B** and **E**.
 Each has one forest cell, so both start at $n = k/s = 1/4$.
-Moving that cell to another location of the same block would leave the block value unchanged.
+Moving that cell anywhere within the same block would leave its forest fraction unchanged.
 However, do B and E have the same chance of gaining a second forest cell?
 
-## A cost of gaining a forest cell
+## The cost of gaining a forest cell
 
 Our block has $s = 4$ cells, so it can have $k = 0, 1, 2, 3$ or $4$ forest cells.
 In a block of four cells, there are four ways to place one or three forest cells, six ways to place two, and only one way to place none or all four.
@@ -132,8 +132,10 @@ A fully forested block has weight $w_s = w_4 = 0.5$ because each block has $s = 
 No block starts full, but adding $0.5$ keeps $w_4$ positive so a block can still gain a fourth forest cell.
 
 How does `blade()` use these weights?
-First, it sets a **reference pressure** $v_0$ that gives empty and fully forested blocks the same baseline cost.
-It takes the natural logarithm ($\log$) of the ratio of their weights and divides by the number of cells per block.
+First, it uses them to set a starting point for **pressure**, which controls how likely blocks are to gain or lose forest.
+Higher pressure makes gains less likely and losses more likely.
+The starting point, called the **reference pressure** $v_0$, gives empty and fully forested blocks the same baseline cost.
+To calculate $v_0$, `blade()` takes the natural logarithm ($\log$) of the ratio of their weights and divides by the number of cells per block.
 
 $$
 v_0 = \frac{1}{s}\log\frac{w_0}{w_s}
@@ -151,7 +153,7 @@ $$
 B and E both start with one forest cell, so we use the rows for one and two forest cells.
 For both blocks, the cost of gaining a second cell is $\Delta_1 = \log(0.625/0.250) - v_0 \approx `r round(cost[2], 3)`$.
 
-## An impact of neighbors
+## The influence of neighboring blocks
 
 In one **sweep** (a single iteration of the simulation), each block can gain or lose at most one forest cell.
 It can also remain unchanged.
@@ -255,14 +257,15 @@ Now, we know how to calculate the costs and probabilities for each block.
 We can return to our main goal: to forecast a map with 12 forest cells.
 That's half the map, so we set `target_fraction = 0.5`.
 
-The `blade()` function requires a few arguments to control the search for a forecast.
-We need to provide the input raster (`x`) and choose the block side length (`blocks`), target forest fraction (`target_fraction`), coupling strength (`J`) and the maximum number of sweeps per trial (`max_sweeps`).
+To run `blade()`, we provide the input raster (`x`) and choose the block side length (`blocks`), target forest fraction (`target_fraction`) and coupling strength (`J`).
+The optional `max_sweeps` argument limits each trial to 2,000 sweeps by default.
+For this small map, we set `max_sweeps = 20`.
 The optional `na_action` argument controls how to handle missing cells.
 
 `blade()` calculates the weights $w_k$, baseline costs $\Delta_k$ and reference pressure $v_0$ from the starting map.
 It then tries different regional pressures $v$ to reach our target.
 Each **trial** starts from the original map with a fixed pressure and fresh random draws.
-Here each trial stops when the total reaches or exceeds 12 forest cells, with a limit of 20 sweeps.
+Here each trial stops when the total reaches or exceeds 12 forest cells or when the trial reaches its sweep limit.
 
 ```{r}
 #| label: fit-forest
@@ -345,5 +348,6 @@ gain_pct <- 100 * rowMeans(final > before)
 
 E gained forest in **`r gain_pct["E"]`%** of forecasts, compared with **`r gain_pct["B"]`%** for B.
 Of the 500 forecasts, `r sum(colSums(final) == 12)` finished with exactly 12 forest cells and `r sum(colSums(final) == 13)` finished with 13.
+Because several blocks can gain forest in the same sweep, the total can jump from 11 to 13 without ever hitting 12.
 
 <!-- For a comparison with observed maps, see `vignette("blade", package = "blade")`, where `1` denotes non-forest. -->
