@@ -1,0 +1,349 @@
+---
+title: "How blade (*Block-Level Allocation via Density-Functional Evolution*) works"
+format:
+  html:
+    html-math-method: mathml
+vignette: >
+  %\VignetteIndexEntry{How blade works on a 24-cell map}
+  %\VignetteEngine{quarto::html}
+  %\VignetteEncoding{UTF-8}
+---
+
+Forest covers 10 of the 24 cells on this map.
+Suppose we want forest to cover 12 cells.
+How does `blade()` determine where this change might occur?
+
+```{r}
+#| message: false
+library(blade)
+library(terra)
+
+x <- rast(rbind(
+  c(0, 0,  1, 0,  1, 1),
+  c(0, 0,  0, 0,  0, 1),
+
+  c(1, 0,  0, 0,  1, 0),
+  c(1, 1,  0, 1,  1, 0)
+))
+```
+
+## Block-level aggregation
+
+Let's divide the map into six blocks and count the forest cells in each one.
+We use `1` for forest and `0` for non-forest.
+The `blocks` argument sets the side length of each block in cells.
+With `blocks = 2`, each block contains $s = 2 \times 2 = 4$ cells.
+
+```{r}
+#| label: forest
+blocks <- 2
+s <- blocks^2
+counts <- aggregate(x, blocks, "sum")
+```
+
+The map on the left shows the individual cells.
+To get the forest fraction $n$ on the right, divide the number of forest cells $k$ by the total number of cells $s$ in each block.
+
+```{r}
+before <- values(counts, mat = FALSE)
+names(before) <- LETTERS[1:6]
+n <- before / s
+```
+
+```{r}
+#| label: block-grid
+#| echo: false
+#| message: false
+#| fig-width: 7
+#| fig-height: 2.7
+#| fig-alt: >-
+#|   The 24 input cells form six blocks of four cells each.
+#|   Forest cover is 0% in A, 25% in B and 75% in C across the top row.
+#|   The bottom row has 75% in D, 25% in E and 50% in F.
+library(tmap)
+
+ink <- "#22272b"
+paper <- "#fffffd"
+
+cover_colors <- hcl.colors(7, "Greens 3", rev = TRUE)[2:6]
+grid <- as.polygons(counts, aggregate = FALSE)
+
+grid_map <- function(cells, shade, label, title) {
+  cells$shade <- shade
+  cells$ink <- ifelse(shade == cover_colors[5], paper, ink)
+  cells$label <- label
+  tm_shape(cells) +
+    tm_polygons("shade", fill.scale = tm_scale_asis(), col = paper) +
+    tm_text("label", col = "ink", col.scale = tm_scale_asis()) +
+    tm_shape(grid) + tm_borders(col = ink) +
+    tm_title(title) +
+    tm_layout(frame = FALSE)
+}
+
+cover_map <- function(fraction, title) {
+  label <- sprintf("%s\n%d%%", names(before), 100 * fraction)
+  grid_map(grid, cover_colors[1 + s * fraction], label, title)
+}
+
+forest <- values(x, mat = FALSE)
+input <- grid_map(as.polygons(x, aggregate = FALSE), cover_colors[1 + s * forest],
+                  as.character(forest), "Input raster")
+tmap_arrange(input, cover_map(n, "Forest cover by block"), ncol = 2)
+```
+
+Look at the two middle blocks, **B** and **E**.
+Each has one forest cell, so both start at $n = k/s = 1/4$.
+Moving that cell to another location of the same block would leave the block value unchanged.
+However, do B and E have the same chance of gaining a second forest cell?
+
+## A cost of gaining a forest cell
+
+Our block has $s = 4$ cells, so it can have $k = 0, 1, 2, 3$ or $4$ forest cells.
+In a block of four cells, there are four ways to place one or three forest cells, six ways to place two, and only one way to place none or all four.
+
+To account for this difference, `blade()` calculates a weight per arrangement, $w_k$.
+First, we count how many blocks contain exactly $k$ forest cells.
+We add $0.5$ so that even unobserved counts receive a positive weight.
+Finally, we divide by the number of possible arrangements.
+For example, two blocks have one forest cell, so $w_1 = (2 + 0.5)/4 = 0.625$.
+
+```{r}
+#| label: block-weights
+#| code-fold: true
+#| code-summary: "Calculate the weights and costs"
+
+k <- 0:s
+observed <- tabulate(before + 1, nbins = s + 1)  # First bin counts empty blocks.
+log_w <- log(observed + 0.5) - lchoose(s, k)
+v0 <- (log_w[1] - log_w[s + 1]) / s
+cost <- -diff(log_w) - v0
+
+knitr::kable(cbind(
+  "Forest cells per block" = k,
+  "Observed blocks" = observed,
+  "Possible arrangements" = choose(s, k),
+  "Weight per arrangement" = exp(log_w)
+), digits = 3)
+```
+
+The subscript on $w$ tells us which row of the table to use.
+An empty block has weight $w_0 = 1.5$.
+A fully forested block has weight $w_s = w_4 = 0.5$ because each block has $s = 4$ cells.
+No block starts full, but adding $0.5$ keeps $w_4$ positive so a block can still gain a fourth forest cell.
+
+How does `blade()` use these weights?
+First, it sets a **reference pressure** $v_0$ that gives empty and fully forested blocks the same baseline cost.
+It takes the natural logarithm ($\log$) of the ratio of their weights and divides by the number of cells per block.
+
+$$
+v_0 = \frac{1}{s}\log\frac{w_0}{w_s}
+    = \frac{1}{4}\log\frac{1.5}{0.5}
+    \approx `r round(v0, 3)`.
+$$
+
+Next, `blade()` calculates the **baseline cost** $\Delta_k$ of adding one forest cell to a block that already has $k$ forest cells.
+This time we compare the weight before the gain, $w_k$, with the weight after it, $w_{k+1}$, and subtract the reference pressure from the log ratio.
+
+$$
+\Delta_k = \log\frac{w_k}{w_{k+1}} - v_0.
+$$
+
+B and E both start with one forest cell, so we use the rows for one and two forest cells.
+For both blocks, the cost of gaining a second cell is $\Delta_1 = \log(0.625/0.250) - v_0 \approx `r round(cost[2], 3)`$.
+
+## An impact of neighbors
+
+In one **sweep** (a single iteration of the simulation), each block can gain or lose at most one forest cell.
+It can also remain unchanged.
+All blocks update simultaneously, using the map at the start of the sweep.
+
+Let's compare the neighbors of B and E.
+To calculate the **neighbor sum** $S_i$ for block $i$, add up the forest fractions of all blocks that share an edge with it.
+
+- B borders A, C and E, so $S_B = 0 + 0.75 + 0.25 = 1$.
+- E borders B, D and F, so $S_E = 0.25 + 0.75 + 0.50 = 1.5$.
+
+We use the `J` argument to set the **spatial coupling strength** $J$, which controls how strongly neighboring blocks influence each other.
+Multiplying $J$ by the neighbor sum $S_i$ gives the **neighbor contribution** $J S_i$.
+We subtract this contribution from the regional pressure $v$ to obtain the **local pressure** $h_i = v - J S_i$.
+Higher pressure discourages gains and favors losses.
+
+In our case, with $J = 1$, E's local pressure is 0.5 lower than B's, so **E is more likely to gain a cell**.
+With $J = 0$ their chances are equal, and with $J < 0$ the advantage reverses.
+
+### How likely is each outcome?
+
+Think about the four cells in B or E.
+Three non-forest cells are available for a gain ($3/4$) and one forest cell is available for a loss ($1/4$).
+
+To find the probability of each move, we multiply the fraction of available cells by the probability of accepting the move.
+For a block with $k$ forest cells and forest fraction $n = k/s$, the available fraction is $1-n$ for a gain and $n$ for a loss.
+
+$$
+\begin{aligned}
+P(\text{gain}) &= \frac{1-n}{1 + e^{h_i + \Delta_k}} && (k<s),\\
+P(\text{loss}) &= \frac{n}{1 + e^{-h_i - \Delta_{k-1}}} && (k>0).
+\end{aligned}
+$$
+
+The denominator combines the local pressure and the cost of the move.
+
+Why do the two formulas use different costs?
+In B and E, a gain takes the count from one to two, so we use $\Delta_1$.
+A loss takes it from one to zero, reversing the move from zero to one, so we use $\Delta_0$.
+A full block cannot gain a cell, and an empty block cannot lose one.
+The remaining probability, $1 - P(\text{gain}) - P(\text{loss})$, is the chance of no change.
+
+```{r}
+#| label: transition-probabilities
+#| code-fold: true
+#| code-summary: "Calculate the probabilities"
+
+neighbors <- c(B = sum(n[c("A", "C", "E")]), E = sum(n[c("B", "D", "F")]))
+J <- 1
+h <- v0 - J * neighbors
+
+# cost[1] is for 0 to 1 and cost[2] is for 1 to 2.
+accept_gain <- plogis(-h - cost[2])
+gain <- (3 / 4) * accept_gain
+loss <- (1 / 4) * plogis(h + cost[1])
+probs <- cbind(Gain = gain, Loss = loss, Stay = 1 - gain - loss)
+```
+
+For example, at $v = v_0$ and $J = 1$, B has a `r round(100 * accept_gain["B"], 1)`% chance of accepting a gain.
+Only three of B's four cells are non-forest, so the fraction available for a gain is $3/4$.
+Multiplying the acceptance probability by $3/4$ gives B a **`r round(100 * gain["B"], 1)`%** chance of gaining a forest cell in the first sweep.
+For E, the same calculation gives **`r round(100 * gain["E"], 1)`%**.
+
+Each block gets its own random draw between 0 and 1.
+The outcome depends on where the draw falls along the block's bar.
+
+```{r}
+#| label: draw-outcomes
+#| echo: false
+#| message: false
+#| fig-width: 7
+#| fig-height: 2.25
+#| fig-alt: >-
+#|   Block B has a 39.1% chance of gaining a cell, 11.7% of losing one and 49.2% of staying the same.
+#|   For E the chances are 48.1%, 8.7% and 43.1%, respectively.
+#|   A draw of 0.45 falls in B's loss interval and E's gain interval.
+
+library(ggplot2)
+
+move_colors <- setNames(hcl.colors(5, "BrBG")[2:4], c("Loss", "Stay", "Gain"))
+moves <- as.data.frame(as.table(probs))
+names(moves) <- c("block", "move", "p")
+ggplot(moves, aes(p, block, fill = move)) +
+  geom_col(position = position_stack(reverse = TRUE)) +
+  geom_text(aes(label = sprintf("%s\n%.1f%%", move, 100 * p)),
+            position = position_stack(vjust = 0.5, reverse = TRUE)) +
+  annotate("point", x = 0.45, y = 1:2 + 0.5, shape = 25, fill = ink) +
+  scale_fill_manual(values = move_colors, guide = "none") +
+  scale_y_discrete(limits = c("E", "B")) +
+  labs(x = "Random draw", y = NULL) +
+  theme_minimal() +
+  theme(panel.grid = element_blank())
+```
+
+Look at the triangles marking a draw of **0.45**.
+With that draw, B would lose its only forest cell, while E would gain a second.
+
+## How does `blade()` make a forecast?
+
+Now, we know how to calculate the costs and probabilities for each block. 
+We can return to our main goal: to forecast a map with 12 forest cells.
+That's half the map, so we set `target_fraction = 0.5`.
+
+The `blade()` function requires a few arguments to control the search for a forecast.
+We need to provide the input raster (`x`) and choose the block side length (`blocks`), target forest fraction (`target_fraction`), coupling strength (`J`) and the maximum number of sweeps per trial (`max_sweeps`).
+The optional `na_action` argument controls how to handle missing cells.
+
+`blade()` calculates the weights $w_k$, baseline costs $\Delta_k$ and reference pressure $v_0$ from the starting map.
+It then tries different regional pressures $v$ to reach our target.
+Each **trial** starts from the original map with a fixed pressure and fresh random draws.
+Here each trial stops when the total reaches or exceeds 12 forest cells, with a limit of 20 sweeps.
+
+```{r}
+#| label: fit-forest
+
+set.seed(20)
+forecast <- blade(x, blocks = blocks, target_fraction = 0.5, J = 1, max_sweeps = 20)
+```
+
+How do we find a suitable regional pressure?
+We start by testing two pressures, one below and one above $v_0$.
+The aim is to find one that produces too little forest and another that produces too much.
+
+The starting pressures are $v_0 \pm (5 + |J|)$.
+The model uses 5 as a rule of thumb for how far to search on either side of $v_0$ and adds $|J|$ to allow for spatial coupling.
+With $J = 1$, the first two pressures are $v_0 - 6$ and $v_0 + 6$.
+
+With this seed, the first trial overshoots the target by one cell and the second falls short.
+Since the two totals lie on opposite sides of 12, `blade()` tries the midpoint between the two pressures.
+
+| Trial | Pressure | Sweeps | Final forest cells |
+|:------|---------:|-------:|-------------------:|
+| Lower endpoint | $v_0 - 6$ | 1 | 13 |
+| Upper endpoint | $v_0 + 6$ | 20 | 0 |
+| **Midpoint** | $v_0$ | **1** | **12** |
+
+Here the midpoint hits 12 exactly.
+If needed, `blade()` widens the pressure interval to find totals on either side of the target, then tests up to eight successive midpoints.
+
+Among trials that meet or cross the target, `blade()` selects the map whose forest fraction is closest to the target.
+If no trial reaches or crosses the target, `blade()` issues a warning and returns the map that came closest.
+Use `metags(forecast, layer = 1)` to check the selected pressure and sweep count.
+
+Which blocks changed?
+Each output cell gives the forest fraction in one block, so we multiply by $s$ to recover the counts.
+
+```{r}
+#| label: block-changes
+
+after <- s * values(forecast, mat = FALSE)
+change <- after - before
+```
+
+```{r}
+#| label: forecast-maps
+#| echo: false
+#| fig-width: 7
+#| fig-height: 2.7
+#| fig-alt: >-
+#|   The forecast has 25% forest in A, B and F, 100% in C, 75% in D and 50% in E.
+#|   A, C and E gain one forest cell each, F loses one, and B and D stay the same.
+
+shade <- move_colors[sign(change) + 2]
+label <- sprintf("%s\n%d \u2192 %d", names(before), before, after)
+changes <- grid_map(grid, shade, label, "Forest cells before and after")
+tmap_arrange(cover_map(after / s, "Forecast forest cover"), changes, ncol = 2)
+```
+
+A, C and E gained one forest cell each while F lost one, for a **net gain of two**.
+In E, the forecast tells us that two of the four cells are forest, but it doesn't tell us which two.
+
+## How often do B and E gain forest?
+
+E gained a cell in this forecast and B stayed the same.
+The probabilities we calculated earlier describe just one sweep at $v_0$.
+The selected trial can use a different pressure and last several sweeps.
+Let's repeat the full search 500 times and count how often each block finishes with more forest than it started with.
+
+```{r}
+#| label: repeated-allocations
+
+set.seed(21)
+maps <- blade_scenarios(x, blocks = blocks, target_fraction = 0.5,
+                        J = rep(1, 500), max_sweeps = 20)
+
+# Each column holds one forecast.
+final <- s * values(rast(maps))
+rownames(final) <- names(before)
+gain_pct <- 100 * rowMeans(final > before)
+```
+
+E gained forest in **`r gain_pct["E"]`%** of forecasts, compared with **`r gain_pct["B"]`%** for B.
+Of the 500 forecasts, `r sum(colSums(final) == 12)` finished with exactly 12 forest cells and `r sum(colSums(final) == 13)` finished with 13.
+
+<!-- For a comparison with observed maps, see `vignette("blade", package = "blade")`, where `1` denotes non-forest. -->
